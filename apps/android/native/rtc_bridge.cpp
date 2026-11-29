@@ -13,6 +13,9 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
 #include <set>
 #include <string>
 #include <stdexcept>
@@ -78,6 +81,16 @@ struct Session {
   std::set<int> pressed_keys;
   unsigned pressed_buttons = 0;
   float pointer_x = .5f, pointer_y = .5f;
+  std::atomic<uint64_t> request_seq{0};
+  std::mutex remote_requests_mutex;
+  std::unordered_map<uint64_t, std::optional<std::string>> remote_requests;
+  // Shell state
+  std::string shell_output;
+  uint64_t shell_output_base = 0;
+  uint32_t shell_session_id = 0, shell_seq = 0;
+  ShellStatus shell_status = ShellStatus::none;
+  int32_t shell_exit_code = 0;
+  std::mutex shell_mutex;
   android_controller::LatestFrameWorker<VideoPicture> renderer{
       [this](VideoPicture picture) { RenderVideo(this, std::move(picture)); }};
   android_controller::FileTransferSession files{
@@ -206,12 +219,52 @@ void Data(const char* data, size_t size, const char*, size_t,
       ctx->owner->Send(kControlStream, *proof);
       return;
     }
+    // Try RemoteAction first (typed control messages).
     RemoteAction action{};
     if (action.from_json(std::string(data, size))) {
       const auto message = action.to_json();
       ctx->owner->Event(4, message.data(), message.size());
       FreeRemoteAction(action);
+      return;
     }
+    // Try raw automation_result JSON (not a RemoteAction).
+    auto j = json::parse(data, data + size, nullptr, false);
+    if (j.is_object() && j.value("type", "") == "automation_result") {
+      auto id_it = j.find("id");
+      if (id_it != j.end() && id_it->is_number_unsigned()) {
+        uint64_t id = id_it->get<uint64_t>();
+        std::lock_guard<std::mutex> lock(ctx->owner->remote_requests_mutex);
+        auto it = ctx->owner->remote_requests.find(id);
+        if (it != ctx->owner->remote_requests.end())
+          it->second = std::string(data, size);
+      }
+      ctx->owner->Event(13, data, size);
+    }
+    return;
+  }
+  if (name == kShellStream) {
+    RemoteAction shell_action{};
+    if (!shell_action.from_json(std::string(data, size))) return;
+    if (shell_action.type != ControlType::shell) { FreeRemoteAction(shell_action); return; }
+    {
+      std::lock_guard<std::mutex> lock(ctx->owner->shell_mutex);
+      constexpr size_t kMaxShellBuffer = 4 * 1024 * 1024;
+      if (shell_action.sh.op == ShellOp::output) {
+        ctx->owner->shell_output += shell_action.text;
+        if (ctx->owner->shell_output.size() > kMaxShellBuffer) {
+          size_t drop = ctx->owner->shell_output.size() - kMaxShellBuffer;
+          ctx->owner->shell_output.erase(0, drop);
+          ctx->owner->shell_output_base += drop;
+        }
+      } else if (shell_action.sh.op == ShellOp::status) {
+        ctx->owner->shell_status = shell_action.sh.status;
+        ctx->owner->shell_exit_code = shell_action.sh.exit_code;
+      }
+    }
+    const auto msg = shell_action.to_json();
+    ctx->owner->Event(12, msg.data(), msg.size());
+    FreeRemoteAction(shell_action);
+    return;
   }
   if (name == kClipboardStream) ctx->owner->Event(6, data, size);
 }
@@ -411,7 +464,8 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nConnect)(
   MiniRtcAddAudioStream(s->controller, kAudioStream);
   MiniRtcAddDataStream(s->controller, kDataStream, false);
   for (const char* name : {kMouseStream, kKeyboardStream, kControlStream,
-                          kClipboardStream, kFileStream, kFileFeedbackStream}) MiniRtcAddDataStream(s->controller, name, true);
+                          kClipboardStream, kFileStream, kFileFeedbackStream,
+                          kShellStream}) MiniRtcAddDataStream(s->controller, name, true);
   if (s->remote.find(':') != std::string::npos) {
     return s->direct.Start(s->controller, s->remote, String(env, password),
         String(env, expectedKey), saved, [s](MiniRtcConnectionStatus status, const std::string& detail) {
@@ -583,6 +637,101 @@ extern "C" JNIEXPORT void JNICALL JNI_METHOD(nVerifySignaling)(JNIEnv*, jclass, 
   if (session->identity) MiniRtcVerifySignal(session->identity);
   if (session->controller && session->remote.find(':') == std::string::npos)
     MiniRtcVerifySignal(session->controller);
+}
+
+// Remote automation request: sends raw JSON to kControlStream, returns a request ID.
+extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nRemoteRequest)(JNIEnv* env, jclass, jlong handle, jbyteArray bytes) {
+  Session* s = From(handle);
+  if (!s || !s->controller || s->stopping) return 0;
+  jsize len = env->GetArrayLength(bytes);
+  std::string json_str(len, '\0');
+  env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(json_str.data()));
+  uint64_t id = ++s->request_seq;
+  try {
+    auto j = nlohmann::json::parse(json_str);
+    if (!j.contains("id")) j["id"] = id;
+    else id = j["id"].get<uint64_t>();
+    {
+      std::lock_guard<std::mutex> lock(s->remote_requests_mutex);
+      s->remote_requests[id] = std::nullopt;
+    }
+    const auto out = j.dump();
+    s->Send(kControlStream, out);
+  } catch (...) { return 0; }
+  return static_cast<jlong>(id);
+}
+
+// Poll for an automation result by request ID. Returns null if not ready yet.
+extern "C" JNIEXPORT jbyteArray JNICALL JNI_METHOD(nTakeRemoteResult)(JNIEnv* env, jclass, jlong handle, jlong requestId) {
+  Session* s = From(handle);
+  if (!s) return nullptr;
+  std::optional<std::string> result;
+  {
+    std::lock_guard<std::mutex> lock(s->remote_requests_mutex);
+    auto it = s->remote_requests.find(static_cast<uint64_t>(requestId));
+    if (it == s->remote_requests.end()) return nullptr;
+    if (!it->second) return nullptr;
+    result = std::move(it->second);
+    s->remote_requests.erase(it);
+  }
+  jbyteArray out = env->NewByteArray(static_cast<jsize>(result->size()));
+  if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(result->size()),
+      reinterpret_cast<const jbyte*>(result->data()));
+  return out;
+}
+
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(nForgetRemoteRequest)(JNIEnv*, jclass, jlong handle, jlong requestId) {
+  Session* s = From(handle);
+  if (!s) return;
+  std::lock_guard<std::mutex> lock(s->remote_requests_mutex);
+  s->remote_requests.erase(static_cast<uint64_t>(requestId));
+}
+
+// Shell: send a pre-serialized RemoteAction JSON on the shell stream.
+extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nShellSend)(JNIEnv* env, jclass, jlong handle, jbyteArray bytes) {
+  Session* s = From(handle);
+  if (!s || !s->controller || s->stopping) return false;
+  jsize len = env->GetArrayLength(bytes);
+  std::string data(len, '\0');
+  env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(data.data()));
+  s->Send(kShellStream, data);
+  return true;
+}
+
+// Return shell output from a byte offset as JSON: {data, next_offset, status, exit_code}.
+extern "C" JNIEXPORT jbyteArray JNICALL JNI_METHOD(nShellOutput)(JNIEnv* env, jclass, jlong handle, jlong offset) {
+  Session* s = From(handle);
+  if (!s) return nullptr;
+  std::lock_guard<std::mutex> lock(s->shell_mutex);
+  uint64_t base = s->shell_output_base;
+  uint64_t end = base + s->shell_output.size();
+  uint64_t off = static_cast<uint64_t>(offset);
+  if (off < base) off = base;
+  if (off > end) off = end;
+  size_t start = static_cast<size_t>(off - base);
+  nlohmann::json result = {
+    {"data", s->shell_output.substr(start)},
+    {"next_offset", end},
+    {"status", static_cast<int>(s->shell_status)},
+    {"exit_code", s->shell_exit_code}
+  };
+  const auto out = result.dump();
+  jbyteArray arr = env->NewByteArray(static_cast<jsize>(out.size()));
+  if (arr) env->SetByteArrayRegion(arr, 0, static_cast<jsize>(out.size()),
+      reinterpret_cast<const jbyte*>(out.data()));
+  return arr;
+}
+
+extern "C" JNIEXPORT void JNICALL JNI_METHOD(nShellReset)(JNIEnv*, jclass, jlong handle) {
+  Session* s = From(handle);
+  if (!s) return;
+  std::lock_guard<std::mutex> lock(s->shell_mutex);
+  s->shell_output.clear();
+  s->shell_output_base = 0;
+  s->shell_session_id = 0;
+  s->shell_seq = 0;
+  s->shell_status = ShellStatus::none;
+  s->shell_exit_code = 0;
 }
 
 extern "C" JNIEXPORT void JNICALL JNI_METHOD(nDestroy)(JNIEnv*, jclass, jlong handle) { delete From(handle); }

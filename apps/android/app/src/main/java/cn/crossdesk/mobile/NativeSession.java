@@ -394,6 +394,44 @@ final class NativeSession implements AutoCloseable {
         if(closed)return;
         documents.save(file,destination,success->ui(()->listener.controlFeedback(success?L10n.tr("文件已保存"):L10n.tr("文件保存失败，请重试"))));
     }
+
+    // Remote automation request. Returns a request ID; poll with takeRemoteResult().
+    long requestRemote(String method, String argsJson) {
+        if (!connected || closed || handle == 0) return 0;
+        try {
+            org.json.JSONObject j = argsJson == null
+                ? new org.json.JSONObject() : new org.json.JSONObject(argsJson);
+            j.put("method", method);
+            byte[] bytes = j.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return nRemoteRequest(handle, bytes);
+        } catch (Exception e) { return 0; }
+    }
+
+    // Poll for a completed automation result. Returns null JSON string if not ready.
+    String takeRemoteResult(long requestId) {
+        if (handle == 0) return null;
+        byte[] bytes = nTakeRemoteResult(handle, requestId);
+        return bytes == null ? null : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    void forgetRemoteRequest(long requestId) {
+        if (handle != 0) nForgetRemoteRequest(handle, requestId);
+    }
+
+    // Shell methods.
+    boolean shellSend(byte[] data) {
+        return connected && !closed && handle != 0 && nShellSend(handle, data);
+    }
+
+    // Returns shell output JSON: {data, next_offset, status, exit_code}.
+    String shellOutput(long offset) {
+        if (handle == 0) return null;
+        byte[] bytes = nShellOutput(handle, offset);
+        return bytes == null ? null : new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    void shellReset() { if (handle != 0) nShellReset(handle); }
+
     @Override public void close() {
         if (closed) return;
         closed = true; main.removeCallbacks(timeout);main.removeCallbacks(statisticsTick);main.removeCallbacks(fileTick);
@@ -432,5 +470,11 @@ final class NativeSession implements AutoCloseable {
     private static native boolean nPumpFiles(long handle);
     private static native void nSurface(long handle, Surface surface);
     private static native void nVerifySignaling(long handle);
+  private static native long nRemoteRequest(long handle, byte[] json);
+  private static native byte[] nTakeRemoteResult(long handle, long requestId);
+  private static native void nForgetRemoteRequest(long handle, long requestId);
+  private static native boolean nShellSend(long handle, byte[] data);
+  private static native byte[] nShellOutput(long handle, long offset);
+  private static native void nShellReset(long handle);
     private static native void nDestroy(long handle);
 }
