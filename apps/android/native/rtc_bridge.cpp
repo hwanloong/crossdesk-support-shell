@@ -421,8 +421,10 @@ extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nCreate)(
     env->DeleteLocalRef(cls);
     s->host = String(env, host); s->port = port;
     s->identity_login = String(env, identity); s->log_path = String(env, log_path);
-    // v1.7.6 compat: trust key auto-generated from empty seed.
-    std::string seed;
+    // v1.7.6 compat: generate a fresh trust key (not persisted; device pairing
+    // is not used in this configuration, but DeviceTrustIdentity requires a
+    // valid 32-byte hex seed so we generate one on every session).
+    auto seed = mobile_controller::DeviceTrustIdentity::GeneratePrivateKey();
     struct Clean { std::string& value; ~Clean() { mobile_controller::DeviceTrustIdentity::ClearSecret(value); } } clean{seed};
     s->trust = std::make_unique<mobile_controller::DeviceTrustIdentity>(seed);
     // The bundle is exported from Android's default TrustManager, never the
