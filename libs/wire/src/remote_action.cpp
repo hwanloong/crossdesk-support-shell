@@ -313,6 +313,16 @@ std::string RemoteAction::ToJson(const RemoteAction& action) {
           {"revision", action.ps.revision}, {"reason", action.ps.reason},
           {"local_unlock_revision", action.ps.local_unlock_revision}};
       break;
+    case ControlType::shell:
+      object["shell"] = {{"op", static_cast<int>(action.sh.op)},
+                         {"status", static_cast<int>(action.sh.status)},
+                         {"session_id", action.sh.session_id},
+                         {"seq", action.sh.seq},
+                         {"cols", action.sh.cols},
+                         {"rows", action.sh.rows},
+                         {"exit_code", action.sh.exit_code},
+                         {"data", action.text}};
+      break;
     case ControlType::host_infomation: {
       json displays = json::array();
       for (std::size_t index = 0; index < action.i.display_num; ++index) {
@@ -516,6 +526,23 @@ bool RemoteAction::FromJson(const std::string& json_string,
                      sizeof(output.ss.interactive_stage) - 1);
         output.ss.interactive_stage[sizeof(output.ss.interactive_stage) - 1] =
             '\0';
+        break;
+      }
+      case ControlType::shell: {
+        const auto& shell = object.at("shell");
+        const int op = shell.at("op").get<int>();
+        const int status = shell.at("status").get<int>();
+        if (op < 0 || op > 5 || status < 0 || status > 5) return false;
+        const auto data = shell.at("data").get<std::string>();
+        if (data.size() > kMaxShellOutputBytes) return false;
+        output.sh.op = static_cast<ShellOp>(op);
+        output.sh.status = static_cast<ShellStatus>(status);
+        output.sh.session_id = shell.at("session_id").get<uint32_t>();
+        output.sh.seq = shell.at("seq").get<uint32_t>();
+        output.sh.cols = shell.at("cols").get<uint16_t>();
+        output.sh.rows = shell.at("rows").get<uint16_t>();
+        output.sh.exit_code = shell.at("exit_code").get<int32_t>();
+        output.text = data;
         break;
       }
       case ControlType::service_command:

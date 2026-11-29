@@ -987,6 +987,39 @@ private:
         }
         TrackRemote(j, id, session_.Clipboard(write, text), write, operation_id);
         return false;
+      } else if (method == "shell") {
+        // Remote command shell. Starting needs the host's consent; the host
+        // decides that, so this side only checks control state and frames.
+        Fields(j, {"id", "method", "operation", "cols", "rows", "data", "offset"});
+        const auto operation = String(j, "operation", 16);
+        const bool read_only = operation == "output";
+        if (!allowed_ || (!read_only && (paused_ || !session_.ControlEnabled())))
+          throw std::invalid_argument("CONTROL_DENIED");
+        if (operation == "output") {
+          Reply(id, session_.ShellOutput(Sequence(j, "offset")));
+        } else if (operation == "start") {
+          const auto cols = uint16_t(Number(j, "cols", 1, 1000, 120));
+          const auto rows = uint16_t(Number(j, "rows", 1, 1000, 30));
+          if (!session_.ShellStart(cols, rows)) throw std::invalid_argument("SHELL_UNAVAILABLE");
+          Reply(id, {{"accepted_request", true}});
+        } else if (operation == "input") {
+          if (!j.contains("data") || !j["data"].is_string()) throw std::invalid_argument("INVALID_ARGUMENT");
+          const auto data = j["data"].get<std::string>();
+          if (data.empty() || data.size() > 4096) throw std::invalid_argument("INVALID_ARGUMENT");
+          if (!session_.ShellInput(data)) throw std::invalid_argument("SHELL_UNAVAILABLE");
+          Reply(id, {{"written", data.size()}});
+        } else if (operation == "resize") {
+          const auto cols = uint16_t(Number(j, "cols", 1, 1000, 120));
+          const auto rows = uint16_t(Number(j, "rows", 1, 1000, 30));
+          if (!session_.ShellResize(cols, rows)) throw std::invalid_argument("SHELL_UNAVAILABLE");
+          Reply(id, {{"resized", true}});
+        } else if (operation == "close") {
+          if (!session_.ShellClose()) throw std::invalid_argument("SHELL_UNAVAILABLE");
+          Reply(id, {{"closed", true}});
+        } else {
+          throw std::invalid_argument("INVALID_ARGUMENT");
+        }
+        return false;
       } else if (method == "wait_frame") {
         Fields(j, {"id", "method", "observation_id", "condition", "stable_ms", "timeout_ms", "after_frame_id"});
         const auto &observation = Observe(j);

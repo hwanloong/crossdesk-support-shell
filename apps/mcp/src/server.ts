@@ -149,7 +149,7 @@ export function createServer(
       annotations: {
         readOnlyHint: !!d.readOnly,
         destructiveHint: ["crossdesk_action", "crossdesk_unlock", "crossdesk_clipboard_set",
-          "crossdesk_files_transfer", "crossdesk_files_cancel", "crossdesk_system_command", "crossdesk_drag_across"].includes(d.name),
+          "crossdesk_files_transfer", "crossdesk_files_cancel", "crossdesk_system_command", "crossdesk_drag_across", "crossdesk_shell_start", "crossdesk_shell_input", "crossdesk_shell_close"].includes(d.name),
         openWorldHint: true,
       },
       ...(d.ui || d.app
@@ -428,6 +428,25 @@ export function createServer(
   add("crossdesk_files_cancel", z.strictObject({ session_id: id, operation_id: id }),
     "Cancel a transfer and remove its unfinished staging files. Completed files remain available.",
     async (p, ctx) => output(await sessions.files({ ...p, operation: "cancel" }, ctx.mcpReq.signal)));
+  // Remote command shell (cmd.exe on the host). The host must confirm each
+  // start. Output is read by offset, the same way file transfer status is.
+  const shellCols = z.int().min(1).max(1000).default(120);
+  const shellRows = z.int().min(1).max(1000).default(30);
+  add("crossdesk_shell_start", z.strictObject({ session_id: id, cols: shellCols, rows: shellRows }),
+    "Open a remote cmd.exe shell on the host. The host user must approve the request on the remote computer; this can wait for that approval. Read output with crossdesk_shell_output.",
+    async (p, ctx) => output(await sessions.shell({ ...p, operation: "start" }, ctx.mcpReq.signal)));
+  add("crossdesk_shell_input", z.strictObject({ session_id: id,
+    data: z.string().min(1).max(4096).refine((text) => !text.includes("\0")) }),
+    "Send keystrokes or text to the remote shell. Include \\r at the end of a line to run it.",
+    async (p, ctx) => output(await sessions.shell({ ...p, operation: "input" }, ctx.mcpReq.signal)));
+  add("crossdesk_shell_output", z.strictObject({ session_id: id,
+    offset: z.int().min(0).default(0) }),
+    "Read remote shell output from a byte offset. Continue with next_offset. status shows running, exited, denied or failed, with exit_code when finished.",
+    async (p, ctx) => output(await sessions.shell({ ...p, operation: "output" }, ctx.mcpReq.signal)),
+    { readOnly: true });
+  add("crossdesk_shell_close", z.strictObject({ session_id: id }),
+    "Close the remote cmd.exe shell and end its process on the host.",
+    async (p, ctx) => output(await sessions.shell({ ...p, operation: "close" }, ctx.mcpReq.signal)));
   add("crossdesk_system_status", z.strictObject({ session_id: id }),
     "Query the remote operating system's lock state and available secure-desktop service. unknown means the platform could not determine the state.",
     async (p, ctx) => output(await sessions.system({ ...p, command: "status" }, ctx.mcpReq.signal)),
@@ -543,7 +562,7 @@ export function createServer(
           annotations: {
             readOnlyHint: !!d.readOnly,
             destructiveHint: ["crossdesk_action", "crossdesk_unlock", "crossdesk_clipboard_set",
-              "crossdesk_files_transfer", "crossdesk_files_cancel", "crossdesk_system_command", "crossdesk_drag_across"].includes(d.name),
+              "crossdesk_files_transfer", "crossdesk_files_cancel", "crossdesk_system_command", "crossdesk_drag_across", "crossdesk_shell_start", "crossdesk_shell_input", "crossdesk_shell_close"].includes(d.name),
             openWorldHint: true,
           },
           ...((d.ui || d.app) && apps(ctx)

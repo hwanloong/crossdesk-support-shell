@@ -36,6 +36,7 @@ enum ControlType {
   video_codec_status = 14,
   display_resolution = 15,
   display_resolution_status = 16,
+  shell = 17,
 };
 
 enum MouseFlag {
@@ -194,6 +195,40 @@ struct VideoCodecStatus {
   char encoder[128];
 };
 
+// Remote command shell carried on the reliable "shell" stream. Session input
+// and output bytes live in RemoteAction::text; this struct holds the control
+// fields only. Output is UTF-8 after the host converts the console code page.
+enum class ShellOp : uint8_t {
+  start = 0,  // controller asks host to start cmd.exe (host must confirm)
+  input,      // controller -> host keystrokes or pasted text
+  output,     // host -> controller console bytes
+  resize,     // controller -> host new cols/rows
+  status,     // host -> controller: accepted, denied, running, exited
+  close,      // either side ends the session
+};
+
+enum class ShellStatus : uint8_t {
+  none = 0,
+  accepted,
+  denied,
+  running,
+  exited,
+  failed,
+};
+
+struct ShellMessage {
+  ShellOp op;
+  ShellStatus status;
+  uint32_t session_id;
+  uint32_t seq;  // per-direction sequence for output ordering and offsets
+  uint16_t cols;
+  uint16_t rows;
+  int32_t exit_code;
+};
+
+inline constexpr std::size_t kMaxShellInputBytes = 4096;
+inline constexpr std::size_t kMaxShellOutputBytes = 64 * 1024;
+
 inline bool ValidVideoSettings(const VideoSettings& settings) {
   return settings.quality >= 0 && settings.quality <= 2 &&
          (settings.frame_rate == 30 || settings.frame_rate == 60) &&
@@ -218,6 +253,7 @@ struct RemoteAction {
     PrivacyStatus ps;
     VideoSettings vs;
     VideoCodecStatus vcs;
+    ShellMessage sh;
   };
 
   // Optional order of pointer events across the motion and reliable streams.

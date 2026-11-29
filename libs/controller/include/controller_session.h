@@ -92,6 +92,14 @@ public:
   std::optional<nlohmann::json> TakeRemoteResult(uint64_t request);
   void ForgetRemoteRequest(uint64_t request) { remote_results_.erase(request); }
   uint64_t Clipboard(bool write, const std::string &text = {});
+  // Remote command shell on the "shell" stream. The host must accept the
+  // start request (a local user confirms it). Output accumulates in memory and
+  // is read by byte offset, like file transfer progress.
+  bool ShellStart(uint16_t cols, uint16_t rows);
+  bool ShellInput(const std::string &bytes);
+  bool ShellResize(uint16_t cols, uint16_t rows);
+  bool ShellClose();
+  nlohmann::json ShellOutput(uint64_t offset) const;
   nlohmann::json Files(const nlohmann::json &request);
   void BeginInput(bool acknowledge = true);
   std::string InputResult();
@@ -121,6 +129,15 @@ private:
   static void Connection(MiniRtcConnectionStatus, const char *, size_t, void *);
   static void Data(const char *, size_t, const char *, size_t, const char *,
                    size_t, void *);
+  void ShellReceive(const std::string &payload);
+  bool ShellSendMessage(ShellOp op, const std::string &bytes, uint16_t cols,
+                        uint16_t rows);
+  std::string shell_output_;
+  uint64_t shell_output_base_ = 0;
+  uint32_t shell_session_ = 0, shell_seq_ = 0;
+  ShellStatus shell_status_ = ShellStatus::none;
+  int32_t shell_exit_code_ = 0;
+  std::string shell_error_;
   static void Audio(const char *, size_t, const char *, size_t,
                     const char *, size_t, void *);
   static void Video(const MiniRtcVideoFrame *, const char *, size_t,

@@ -743,7 +743,9 @@ function setup_targets()
             add_deps("windows_unattended_config")
             add_files("apps/desktop/src/platform/windows/gui/application/unattended_application.cpp")
             add_files("apps/desktop/src/platform/windows/gui/application/local_host_application.cpp",
-                "apps/desktop/src/platform/windows/service/local_host_channel.cpp")
+                "apps/desktop/src/platform/windows/service/local_host_channel.cpp",
+                "apps/desktop/src/platform/windows/service/remote_shell_host.cpp")
+            add_includedirs("apps/desktop/src/platform/windows/service")
             add_syslinks("Wtsapi32", "Shell32", "Ole32")
             add_links("opengl32")
             add_syslinks("Comctl32", "Iphlpapi", "Ws2_32", "Advapi32", {public = true})

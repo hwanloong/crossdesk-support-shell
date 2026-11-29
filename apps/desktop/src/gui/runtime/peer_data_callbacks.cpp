@@ -390,6 +390,12 @@ void PeerEventHandler::OnReceiveDataBuffer(
     }
     return;
   }
+  if (remote_action.type == ControlType::shell) {
+    // Shell traffic arrives only on the reliable shell stream.
+    if (source_id != kShellStream) return;
+    runtime->HandleShellAction(remote_id, remote_action);
+    return;
+  }
   if (remote_action.type == ControlType::privacy_command) {
     if (runtime->unattended_host_) return;
     if (source_id == runtime->control_data_label_)

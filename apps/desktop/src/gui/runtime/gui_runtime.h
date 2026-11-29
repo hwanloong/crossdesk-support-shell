@@ -37,6 +37,9 @@
 #include "platform/macos/gui/runtime/mac_permission_migration.h"
 #endif
 #ifdef _WIN32
+#if _WIN32
+#include "remote_shell_host.h"
+#endif
 #include "local_host_channel.h"
 #include "runtime/local_host_status.h"
 #endif
@@ -186,6 +189,17 @@ class GuiRuntime : protected gui_detail::GuiState {
   InputOutcome ApplyRemoteInput(const std::string& remote_id, const RemoteAction& action);
   void HandleAutomation(const std::string& remote_id, const nlohmann::json& request);
   DesktopAutomation desktop_automation_;
+  // Remote command shell (Windows host only). One shell at a time; the
+  // controller that started it owns it and any other controller is refused.
+  void HandleShellAction(const std::string& remote_id, const RemoteAction& action);
+  void CloseRemoteShell(const std::string& reason);
+  std::mutex shell_mutex_;
+  std::string shell_owner_;
+  uint32_t shell_session_ = 0;
+  bool shell_pending_consent_ = false;
+#if _WIN32
+  std::unique_ptr<RemoteShellHost> remote_shell_;
+#endif
   std::mutex automation_mutex_;
   std::deque<std::function<void()>> automation_tasks_;
   bool automation_closing_ = false;

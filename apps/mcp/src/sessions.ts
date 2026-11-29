@@ -902,6 +902,16 @@ export class Sessions {
     } while (Date.now() <= deadline);
     return { matched: false, wait_timed_out: true, search_incomplete: incomplete };
   }
+  // Remote command shell. Start needs the host's consent (the host shows a
+  // prompt), so this call can wait for it; output is read by byte offset.
+  async shell(p: Data, signal?: AbortSignal): Promise<Data> {
+    const { session_id, ...args } = p;
+    const s = this.session(session_id);
+    this.checkUnlock(s);
+    if (args.operation !== "output" && s.unlock && this.unlockPending(s.unlock))
+      throw new Failure("UNLOCK_PENDING");
+    return s.native.request("shell", args, 7000, signal);
+  }
   async system(p: Data, signal?: AbortSignal): Promise<Data> {
     const { session_id, ...args } = p;
     const s = this.session(session_id);

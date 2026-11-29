@@ -55,6 +55,11 @@ void ControllerSession::Data(const char *data, size_t n, const char *, size_t,
       session.Enqueue({3, 0, std::string(data, n)});
       return;
     }
+    if (data && n && n <= 65536 && stream && sn == std::strlen(kShellStream) &&
+        std::string_view(stream, sn) == kShellStream) {
+      session.Enqueue({6, 0, std::string(data, n)});
+      return;
+    }
     if (data && n && n <= 65536 && stream && sn < 64 &&
         (std::string(stream, sn) == kControlStream ||
          std::string(stream, sn) == kWebControlStream))
@@ -172,6 +177,7 @@ void ControllerSession::Connect(SessionOptions options, std::string device,
   MiniRtcAddDataStream(peer_, web_clipboard::kStream, true);
   MiniRtcAddDataStream(peer_, kFileStream, true);
   MiniRtcAddDataStream(peer_, kFileFeedbackStream, true);
+  MiniRtcAddDataStream(peer_, kShellStream, true);
   if (MiniRtcInit(peer_) != 0)
     Fail("media_initialization_failed");
 }
@@ -275,6 +281,8 @@ void ControllerSession::Tick() {
         if (!text.empty()) found->second = {{"ok", true},
             {"result", {{"text", text.substr(clip::kHeaderBytes)}}}};
       }
+    } else if (e.kind == 6 && Connected()) {
+      ShellReceive(e.data);
     } else if (e.kind == 2 && Connected()) {
       auto j = ParseBoundedJson(e.data);
       if (!j.is_object())
@@ -568,5 +576,108 @@ json ControllerSession::Status() const {
             {"rtt_ms", network_.rtt_ms},
             {"srtp", network_.srtp_active},
             {"traversal", int(traversal_)}}}};
+}
+
+// Remote command shell. Commands are only accepted while a control session is
+// connected. The host decides whether a shell starts; this side only reports
+// what the host sent back.
+namespace {
+constexpr size_t kMaxShellBufferedBytes = 4 * 1024 * 1024;
+}
+
+bool ControllerSession::ShellSendMessage(ShellOp op, const std::string &bytes,
+                                         uint16_t cols, uint16_t rows) {
+  if (!control_ || !Connected() || bytes.size() > kMaxShellInputBytes)
+    return false;
+  RemoteAction a{};
+  a.type = ControlType::shell;
+  a.sh.op = op;
+  a.sh.session_id = shell_session_;
+  a.sh.seq = ++shell_seq_;
+  a.sh.cols = cols;
+  a.sh.rows = rows;
+  a.text = bytes;
+  try {
+    return Send(kShellStream, a.to_json());
+  } catch (...) {
+    return false;
+  }
+}
+
+bool ControllerSession::ShellStart(uint16_t cols, uint16_t rows) {
+  if (!control_ || !Connected() || shell_status_ == ShellStatus::running ||
+      shell_status_ == ShellStatus::accepted)
+    return false;
+  shell_session_ = shell_session_ + 1;
+  shell_seq_ = 0;
+  shell_output_.clear();
+  shell_output_base_ = 0;
+  shell_exit_code_ = 0;
+  shell_error_.clear();
+  shell_status_ = ShellStatus::none;
+  return ShellSendMessage(ShellOp::start, {}, cols, rows);
+}
+
+bool ControllerSession::ShellInput(const std::string &bytes) {
+  if (shell_status_ != ShellStatus::running || bytes.empty()) return false;
+  return ShellSendMessage(ShellOp::input, bytes, 0, 0);
+}
+
+bool ControllerSession::ShellResize(uint16_t cols, uint16_t rows) {
+  if (shell_status_ != ShellStatus::running || cols == 0 || rows == 0)
+    return false;
+  return ShellSendMessage(ShellOp::resize, {}, cols, rows);
+}
+
+bool ControllerSession::ShellClose() {
+  if (shell_status_ != ShellStatus::running &&
+      shell_status_ != ShellStatus::accepted)
+    return false;
+  return ShellSendMessage(ShellOp::close, {}, 0, 0);
+}
+
+// Returns output starting at `offset`, a byte count from the beginning of the
+// session. Callers pass the returned next_offset to continue reading.
+nlohmann::json ControllerSession::ShellOutput(uint64_t offset) const {
+  const uint64_t end = shell_output_base_ + shell_output_.size();
+  nlohmann::json result = {{"status", int(shell_status_)},
+                           {"session_id", shell_session_},
+                           {"exit_code", shell_exit_code_},
+                           {"error", shell_error_}};
+  if (offset < shell_output_base_) offset = shell_output_base_;
+  if (offset > end) offset = end;
+  const auto start = size_t(offset - shell_output_base_);
+  result["data"] = shell_output_.substr(start);
+  result["next_offset"] = end;
+  return result;
+}
+
+// Host output arrives in order on the reliable shell stream. Old bytes are
+// dropped once the buffer passes its limit, so offsets stay monotonic.
+void ControllerSession::ShellReceive(const std::string &payload) {
+  RemoteAction a;
+  if (!RemoteAction::FromJson(payload, a) || a.type != ControlType::shell)
+    return;
+  if (a.sh.session_id != shell_session_) return;
+  switch (a.sh.op) {
+  case ShellOp::output:
+    shell_output_ += a.text;
+    if (shell_output_.size() > kMaxShellBufferedBytes) {
+      const size_t drop = shell_output_.size() - kMaxShellBufferedBytes;
+      shell_output_.erase(0, drop);
+      shell_output_base_ += drop;
+    }
+    break;
+  case ShellOp::status:
+    shell_status_ = a.sh.status;
+    shell_exit_code_ = a.sh.exit_code;
+    if (shell_status_ == ShellStatus::denied)
+      shell_error_ = "SHELL_DENIED";
+    else if (shell_status_ == ShellStatus::failed)
+      shell_error_ = "SHELL_FAILED";
+    break;
+  default:
+    break;
+  }
 }
 } // namespace crossdesk
