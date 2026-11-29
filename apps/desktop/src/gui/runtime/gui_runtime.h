@@ -193,6 +193,8 @@ class GuiRuntime : protected gui_detail::GuiState {
   // controller that started it owns it and any other controller is refused.
   void HandleShellAction(const std::string& remote_id, const RemoteAction& action);
   void CloseRemoteShell(const std::string& reason);
+  void SendShellStatus(const std::string& remote_id, uint32_t session,
+                       ShellStatus status, int32_t exit_code);
   std::mutex shell_mutex_;
   std::string shell_owner_;
   uint32_t shell_session_ = 0;

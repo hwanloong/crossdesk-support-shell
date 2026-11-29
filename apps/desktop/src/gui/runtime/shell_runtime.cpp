@@ -33,9 +33,10 @@ bool ConfirmRemoteShell(const std::string& remote_id) {
          IDYES;
 }
 #endif
+}  // namespace
 
-void SendShellStatus(GuiRuntime& runtime, const std::string& remote_id,
-                     uint32_t session, ShellStatus status, int32_t exit_code) {
+void GuiRuntime::SendShellStatus(const std::string& remote_id, uint32_t session,
+                                 ShellStatus status, int32_t exit_code) {
   RemoteAction reply{};
   reply.type = ControlType::shell;
   reply.sh.op = ShellOp::status;
@@ -43,9 +44,8 @@ void SendShellStatus(GuiRuntime& runtime, const std::string& remote_id,
   reply.sh.session_id = session;
   reply.sh.exit_code = exit_code;
   const auto json = RemoteAction::ToJson(reply);
-  runtime.SendControllerData(remote_id, json.data(), json.size(), kShellStream);
+  SendControllerData(remote_id, json.data(), json.size(), kShellStream);
 }
-}  // namespace
 
 void GuiRuntime::CloseRemoteShell(const std::string& reason) {
 #if _WIN32
@@ -62,7 +62,7 @@ void GuiRuntime::CloseRemoteShell(const std::string& reason) {
   }
   if (host) host->Close();
   if (!owner.empty())
-    SendShellStatus(*this, owner, session, ShellStatus::exited, -1);
+    SendShellStatus(owner, session, ShellStatus::exited, -1);
   if (!reason.empty()) LOG_INFO("Remote shell closed: {}", reason);
 #else
   (void)reason;
@@ -79,7 +79,7 @@ void GuiRuntime::HandleShellAction(const std::string& remote_id,
     {
       std::lock_guard lock(shell_mutex_);
       if (shell_pending_consent_ || (remote_shell_ && remote_shell_->Running())) {
-        SendShellStatus(*this, remote_id, sh.session_id, ShellStatus::denied, 0);
+        SendShellStatus(remote_id, sh.session_id, ShellStatus::denied, 0);
         return;
       }
       shell_pending_consent_ = true;
@@ -89,7 +89,7 @@ void GuiRuntime::HandleShellAction(const std::string& remote_id,
     std::lock_guard lock(shell_mutex_);
     shell_pending_consent_ = false;
     if (!approved) {
-      SendShellStatus(*this, remote_id, sh.session_id, ShellStatus::denied, 0);
+      SendShellStatus(remote_id, sh.session_id, ShellStatus::denied, 0);
       return;
     }
     auto host = std::make_unique<RemoteShellHost>();
@@ -107,18 +107,18 @@ void GuiRuntime::HandleShellAction(const std::string& remote_id,
           SendControllerData(owner, json.data(), json.size(), kShellStream);
         },
         [this, owner, session](int32_t exit_code) {
-          SendShellStatus(*this, owner, session, ShellStatus::exited, exit_code);
+          SendShellStatus(owner, session, ShellStatus::exited, exit_code);
           std::lock_guard exit_lock(shell_mutex_);
           if (shell_owner_ == owner) shell_owner_.clear();
         });
     if (!started) {
-      SendShellStatus(*this, remote_id, sh.session_id, ShellStatus::failed, 0);
+      SendShellStatus(remote_id, sh.session_id, ShellStatus::failed, 0);
       return;
     }
     remote_shell_ = std::move(host);
     shell_owner_ = remote_id;
     shell_session_ = sh.session_id;
-    SendShellStatus(*this, remote_id, sh.session_id, ShellStatus::running, 0);
+    SendShellStatus(remote_id, sh.session_id, ShellStatus::running, 0);
     return;
   }
 
@@ -138,7 +138,7 @@ void GuiRuntime::HandleShellAction(const std::string& remote_id,
   }
 #else
   (void)action;
-  SendShellStatus(*this, remote_id, action.sh.session_id, ShellStatus::denied, 0);
+  SendShellStatus(remote_id, action.sh.session_id, ShellStatus::denied, 0);
 #endif
 }
 
