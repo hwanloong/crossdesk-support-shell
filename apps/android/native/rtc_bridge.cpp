@@ -410,7 +410,7 @@ extern "C" JNIEXPORT jstring JNICALL JNI_METHOD(nCheckMobileUpdate)(
 }
 extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nCreate)(
     JNIEnv* env, jclass, jobject owner, jstring host, jint port, jstring identity,
-    jstring log_path, jstring certificates, jstring trust_key, jboolean controller_only) {
+    jstring log_path, jstring certificates) {
   try {
     auto s = std::make_unique<Session>();
     s->owner = env->NewGlobalRef(owner);
@@ -421,7 +421,8 @@ extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nCreate)(
     env->DeleteLocalRef(cls);
     s->host = String(env, host); s->port = port;
     s->identity_login = String(env, identity); s->log_path = String(env, log_path);
-    auto seed = String(env, trust_key);
+    // v1.7.6 compat: trust key auto-generated from empty seed.
+    std::string seed;
     struct Clean { std::string& value; ~Clean() { mobile_controller::DeviceTrustIdentity::ClearSecret(value); } } clean{seed};
     s->trust = std::make_unique<mobile_controller::DeviceTrustIdentity>(seed);
     // The bundle is exported from Android's default TrustManager, never the
@@ -429,14 +430,12 @@ extern "C" JNIEXPORT jlong JNICALL JNI_METHOD(nCreate)(
     // loads this path: OpenSSL's default loader ignores SSL_CERT_FILE in an
     // Android app process (AT_SECURE=1). Chain and hostname checks stay enabled.
     const auto bundle = String(env, certificates);
-    // An ID-based controller starts after the identity peer has configured TLS.
-    if (!controller_only && (bundle.empty() || setenv("SSL_CERT_FILE", bundle.c_str(), 1) != 0))
+    if (bundle.empty() || setenv("SSL_CERT_FILE", bundle.c_str(), 1) != 0)
       throw std::runtime_error("Unable to configure Android trust bundle");
     // MiniRTC's diagnostic log includes login identities. Keep credentials
     // solely in Keystore-backed storage; do not persist its session logging.
     if (MiniRtcConfigureLogging(MiniRtcLogOff, nullptr, nullptr) != 0)
       throw std::runtime_error("Unable to configure MiniRTC logging");
-    if (controller_only) return reinterpret_cast<jlong>(s.release());
     auto params = Parameters(s.get(), false);
     s->identity = MiniRtcCreatePeer(&params);
     const auto announcement_cache = std::filesystem::path(s->log_path).parent_path() / "announcement_catalog";
@@ -453,7 +452,7 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(isDomainEndpoint)(JNIEnv* env, 
   return mobile_controller::DirectConnection::IsDomain(String(env, input));
 }
 extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nConnect)(
-    JNIEnv* env, jclass, jlong handle, jstring identity, jstring remote, jstring password, jstring expectedKey, jboolean saved) {
+    JNIEnv* env, jclass, jlong handle, jstring identity, jstring remote, jstring password) {
   auto* s = From(handle);
   if (!s || s->controller) return false;
   s->controller_login = "C-" + String(env, identity);
@@ -467,8 +466,9 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_METHOD(nConnect)(
                           kClipboardStream, kFileStream, kFileFeedbackStream,
                           kShellStream}) MiniRtcAddDataStream(s->controller, name, true);
   if (s->remote.find(':') != std::string::npos) {
+    // Direct connection: no expectedKey, saved=false
     return s->direct.Start(s->controller, s->remote, String(env, password),
-        String(env, expectedKey), saved, [s](MiniRtcConnectionStatus status, const std::string& detail) {
+        "", false, [s](MiniRtcConnectionStatus status, const std::string& detail) {
           s->Event(2, {{"status", status}, {"detail", detail}});
         });
   }
