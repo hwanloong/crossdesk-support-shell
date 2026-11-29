@@ -42,3 +42,39 @@ jobs:
 
       - name: Build crossdesk_cli
         run: xmake b -vy crossdesk-cli
+
+  build-windows-desktop:
+    name: Build Desktop on Windows x64 (quick check)
+    runs-on: windows-2022
+    env:
+      XMAKE_GLOBALDIR: D:\xmake_global
+    steps:
+      - name: Cache xmake dependencies
+        uses: actions/cache@v5
+        with:
+          path: D:\xmake_global\.xmake\packages
+          key: "${{ runner.os }}-xmake-desktop-quick-${{ github.run_id }}"
+          restore-keys: |
+            ${{ runner.os }}-xmake-desktop-quick-
+
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Initialize submodules
+        run: git submodule update --init --recursive
+
+      - name: Ensure minimum Xmake version
+        uses: ./.github/actions/ensure-xmake
+        with:
+          minimum-version: "3.1.1"
+
+      - name: Configure (desktop only, no CUDA)
+        run: |
+          xmake g --theme=plain
+          xmake f --CROSSDESK_VERSION=0.0.1 --USE_CUDA=false -y
+
+      - name: Build crossdesk_wire
+        run: xmake b -vy crossdesk_wire
+
+      - name: Build crossdesk (desktop)
+        run: xmake b -vy crossdesk
