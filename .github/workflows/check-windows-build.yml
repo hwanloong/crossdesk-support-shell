@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-windows:
-    name: Build on Windows x64 (quick check)
+  build-windows-cli:
+    name: Build CLI on Windows x64 (quick check)
     runs-on: windows-2022
     env:
       XMAKE_GLOBALDIR: D:\xmake_global
@@ -17,9 +17,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: D:\xmake_global\.xmake\packages
-          key: "${{ runner.os }}-xmake-deps-quick-${{ github.run_id }}"
+          key: "${{ runner.os }}-xmake-cli-quick-${{ github.run_id }}"
           restore-keys: |
-            ${{ runner.os }}-xmake-deps-quick-
+            ${{ runner.os }}-xmake-cli-quick-
 
       - name: Checkout code
         uses: actions/checkout@v5
@@ -32,13 +32,13 @@ jobs:
         with:
           minimum-version: "3.1.1"
 
-      - name: Configure
+      - name: Configure (CLI only, no desktop)
         run: |
           xmake g --theme=plain
-          xmake f --CROSSDESK_VERSION=0.0.1 --USE_CUDA=false -y
+          xmake f --CROSSDESK_VERSION=0.0.1 --USE_CUDA=false --CROSSDESK_BUILD_DESKTOP=n --CROSSDESK_BUILD_CLI=y -y
 
       - name: Build crossdesk_wire
         run: xmake b -vy crossdesk_wire
 
-      - name: Build crossdesk (desktop)
-        run: xmake b -vy crossdesk
+      - name: Build crossdesk_cli
+        run: xmake b -vy crossdesk-cli
